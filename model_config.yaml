@@ -1,0 +1,7 @@
+# Chat 和 Judge 填写 api_key.yaml → qianfan.models 中的 id。
+chat: DeepSeek-V4.1-Flash
+judge: gpt-6.2-sol
+
+# 本地 Sentence Transformers 模型目录，相对于仓库根目录。
+# 默认模型直接在 embedding/ 下；也可以填 embedding/<模型子目录>。
+embedding: embedding

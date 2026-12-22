@@ -1,0 +1,14 @@
+# Core runtime (rewrite / embed / retrieve / answer pipeline)
+openai==1.108.2          # Chat and Judge over the OpenAI-compatible API
+numpy==1.26.4
+torch==2.8.0             # local embedding inference; CPU build is sufficient
+requests==2.32.5
+regex==2022.4.24
+jsonschema==4.25.1       # rewrite / keyword JSON-schema validation
+python-dotenv==1.1.1     # legacy OpenRouter embedding helper
+PyYAML==6.0.2            # model_config.yaml and api_key.yaml
+sentence-transformers==5.1.2  # local embedding models
+tqdm==4.67.1
+
+# Evaluation only (eval/*.py)
+nltk==3.9.1
