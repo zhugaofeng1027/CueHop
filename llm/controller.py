@@ -7,7 +7,7 @@ from copy import deepcopy
 from typing import List, Dict, Any, Optional, Callable, Tuple, Union
 from openai import OpenAI, APIStatusError, APIConnectionError, APIResponseValidationError
 from prompts.prompts import Prompts
-from common.utils import extract_json_from_content
+from common.utils import extract_json_from_content, extract_final_answer_fallback
 from common import config
 import logging
 logger = logging.getLogger(__name__)
@@ -176,14 +176,16 @@ class LLM:
             if after_tools is None and not replay_first and (stop_requested or round_id == max_rounds):
                 messages[0]["content"] = Prompts.ANSWER_SYSTEM_PROMPT_FINAL
                 messages.append({'role': 'user',
-                                 'content': 'This is the final round. You must select the answer mode and output the final answer only. '})
+                                 'content': 'This is the final round. You must select the answer mode and output ONLY valid JSON: '
+                                            '{"mode": "answer", "answer": "...", "supports": [...]}.'})
             if after_tools is None and not replay_first and not stop_requested and (round_id == max_rounds-1) and (category == 2):
                 messages.append({'role': 'user',
                                  'content': 'This is the final tool round. You must call query_conversation_time for relevant event. '})
             logger.info(f"---------- input (round {round_id}) ---------")
             trace_round = self.trace.round(round_id, messages) if self.trace is not None else None
             forced = stop_requested or (after_tools is not None and (answer_only or round_id == max_rounds or max_tool_calls == 0))
-            comp = self.chat_with_tool(
+            final_round = bool(forced or round_id == max_rounds)
+            request = dict(
                 messages=list(messages),
                 model=model,
                 tools=tools,
@@ -194,6 +196,11 @@ class LLM:
                 temperature=temperature,
                 **extra
             )
+            if final_round:
+                # Closing round: omit tool definitions so the model cannot emit
+                # tool_calls or DSML tool markup text on its final attempt.
+                request["use_tool"] = False
+            comp = self.chat_with_tool(**request)
             if comp == "400":
                 return "no information available", []
             if comp is None or not getattr(comp, "choices", None):
@@ -207,14 +214,29 @@ class LLM:
 
             # 2) if the assistant text already gives a JSON answer, try to parse it
             raw_content = msg.get("content") or ""
+            ans_obj = None
             try:
-                ans_obj = extract_json_from_content(raw_content)
+                parsed_ans = extract_json_from_content(raw_content)
             except Exception as e:
                 logger.debug(f"extract_json failed (round {round_id}): {e}; head={raw_content[:200]!r}")
-                ans_obj = {"answer": "no information available", "supports": []}
+                parsed_ans = None
 
-            if isinstance(ans_obj, dict) and ans_obj.get("mode") == "answer":
-                if forced and (not isinstance(ans_obj.get("answer"), str) or not ans_obj["answer"].strip()):
+            tool_calls = msg.get("tool_calls") or []
+            has_valid_answer = (isinstance(parsed_ans, dict)
+                                and isinstance(parsed_ans.get("answer"), str)
+                                and bool(parsed_ans["answer"].strip()))
+            standard_answer = isinstance(parsed_ans, dict) and parsed_ans.get("mode") == "answer"
+            if standard_answer and has_valid_answer:
+                ans_obj = parsed_ans
+            elif has_valid_answer and (final_round or not tool_calls):
+                ans_obj = {
+                    "mode": "answer",
+                    "answer": parsed_ans["answer"].strip(),
+                    "supports": parsed_ans.get("supports") if isinstance(parsed_ans.get("supports"), list) else [],
+                }
+
+            if ans_obj is not None:
+                if final_round and (not isinstance(ans_obj.get("answer"), str) or not ans_obj["answer"].strip()):
                     return "no information available", []
                 if before_answer is not None and not revisited:
                     revisited = True
@@ -237,8 +259,12 @@ class LLM:
                 logger.info(f"[round {round_id}] final answer: {ans_obj}")
                 break
 
-            if forced:
-                return "no information available", []
+            if final_round:
+                fallback = extract_final_answer_fallback(raw_content)
+                ans_obj = {"answer": fallback.get("answer", "no information available"),
+                           "supports": fallback.get("supports") if isinstance(fallback.get("supports"), list) else []}
+                logger.info(f"[round {round_id}] final answer (fallback): {ans_obj}")
+                break
 
             # 3) if tools are needed and an executor is provided: run all tool_calls
             tool_calls = msg.get("tool_calls") or []

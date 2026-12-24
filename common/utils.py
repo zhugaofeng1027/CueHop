@@ -117,3 +117,41 @@ def topk_answers_by_similarity(
 
 from typing import List, Dict, Optional
 
+
+
+def extract_final_answer_fallback(raw_content: str) -> Dict[str, Any]:
+    """Deterministic final-round answer extraction shared by rejudge and controller.
+
+    Rules:
+    1. If the content parses as JSON object with a non-empty string ``answer``,
+       return that answer (stripped) even when ``mode`` is missing or non-standard.
+    2. Only when JSON parsing fails: empty content or DSML tool-call text is a
+       safe refusal; otherwise return the stripped natural-language / Markdown
+       text verbatim (outer code fences removed).
+    """
+    import json, re
+
+    text = raw_content if isinstance(raw_content, str) else ("" if raw_content is None else str(raw_content))
+    try:
+        parsed = extract_json_from_content(text)
+    except Exception:
+        parsed = None
+
+    if parsed is not None:
+        if isinstance(parsed, dict) and isinstance(parsed.get("answer"), str) and parsed["answer"].strip():
+            supports = parsed.get("supports")
+            return {"answer": parsed["answer"].strip(),
+                    "supports": supports if isinstance(supports, list) else []}
+        return {"answer": "no information available", "supports": []}
+
+    stripped = text.strip()
+    if not stripped or "<｜DSML｜" in stripped:
+        return {"answer": "no information available", "supports": []}
+    if stripped.startswith("```") and stripped.endswith("```") and len(stripped) >= 6:
+        inner = stripped[3:-3]
+        if "\n" in inner:
+            inner = inner.split("\n", 1)[1]
+        stripped = inner.strip()
+    if not stripped:
+        return {"answer": "no information available", "supports": []}
+    return {"answer": stripped, "supports": []}
