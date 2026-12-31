@@ -8,9 +8,16 @@ from typing import List, Dict, Any, Optional, Callable, Tuple, Union
 from openai import OpenAI, APIStatusError, APIConnectionError, APIResponseValidationError
 from prompts.prompts import Prompts
 from common.utils import extract_json_from_content, extract_final_answer_fallback
+from common.model_settings import (
+    is_unsupported_thinking_param_error,
+    strip_thinking_params,
+    supports_thinking_params,
+)
 from common import config
 import logging
 logger = logging.getLogger(__name__)
+
+_UNSUPPORTED_THINKING_TARGETS: set[tuple[str, str]] = set()
 
 class LLM:
     def __init__(self, trace=None):
@@ -58,12 +65,19 @@ class LLM:
         if extra:
             req.update(extra)
 
+        target_key = (str(config.API_BASE_URL), str(model))
+        if target_key in _UNSUPPORTED_THINKING_TARGETS or not supports_thinking_params(model):
+            strip_thinking_params(req)
+
         event = self.trace.start(req) if self.trace is not None else None
 
         last_exc: Optional[Exception] = None
         if self._defer_retries:
             max_retries = min(max_retries, 1)
-        for attempt in range(1, max_retries + 1):
+        attempt = 0
+        stripped_retry = False
+        while attempt < max_retries:
+            attempt += 1
             try:
                 if event is not None:
                     event["wrapper_attempts"] += 1
@@ -75,8 +89,15 @@ class LLM:
                 status = getattr(e, "status_code", None)
                 if event is not None:
                     event["errors"].append(status)
-                text = getattr(getattr(e, "response", None), "text", "") or ""
+                text = getattr(getattr(e, "response", None), "text", "") or str(e)
                 logger.warning(f"APIStatusError {status}: {text[:400]}")
+                if status == 400 and not stripped_retry and is_unsupported_thinking_param_error(text):
+                    if strip_thinking_params(req):
+                        _UNSUPPORTED_THINKING_TARGETS.add(target_key)
+                        stripped_retry = True
+                        attempt -= 1
+                        logger.warning(f"Model {model!r} rejected thinking/reasoning params; retrying without them.")
+                        continue
                 if status in (429, 500, 502, 503, 504) and attempt < max_retries:
                     time.sleep(backoff ** attempt)
                     continue

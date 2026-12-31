@@ -9,10 +9,48 @@ workers check between requests.
 
 from __future__ import annotations
 
+import os
+import re
 import threading
 
 _ABORT = threading.Event()
 _REASON: list[str] = [""]
+_UNSUPPORTED_REASONING_MODELS: set[str] = set()
+_NON_REASONING_OPENAI_MODEL = re.compile(r"^(?:gpt-4o|gpt-4\.1|gpt-4|gpt-3\.5)(?:[-.].*)?$", re.I)
+
+
+def _normalize_model_name(model_name: str | None) -> str:
+    name = (model_name or "").strip()
+    if ":" in name:
+        name = name.split(":", 1)[1]
+    if "/" in name:
+        name = name.rsplit("/", 1)[-1]
+    return name.lower()
+
+
+def should_send_reasoning_none(model_name: str | None) -> bool:
+    """Return True if reasoning_effort='none' should be attached for this model."""
+    if os.getenv("CUEHOP_DISABLE_THINKING_PARAMS", "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    norm = _normalize_model_name(model_name)
+    if norm in _UNSUPPORTED_REASONING_MODELS:
+        return False
+    return not bool(_NON_REASONING_OPENAI_MODEL.match(norm))
+
+
+def mark_reasoning_unsupported(model_name: str | None) -> None:
+    norm = _normalize_model_name(model_name)
+    if norm:
+        _UNSUPPORTED_REASONING_MODELS.add(norm)
+
+
+def is_unsupported_reasoning_param_error(exc: BaseException | str) -> bool:
+    text = str(exc or "").lower()
+    if "reasoning_effort" in text or "thinking" in text:
+        return True
+    return any(tok in text for tok in ("unrecognized", "unsupported", "unknown parameter", "extra_forbidden")) and (
+        "reasoning" in text
+    )
 
 
 class QuotaExceededError(RuntimeError):

@@ -4,7 +4,13 @@ import json
 import time
 from abc import ABC, abstractmethod
 from litellm import completion
-from cuehop_runtime import QuotaExceededError, is_quota_error
+from cuehop_runtime import (
+    QuotaExceededError,
+    is_quota_error,
+    is_unsupported_reasoning_param_error,
+    mark_reasoning_unsupported,
+    should_send_reasoning_none,
+)
 
 class BaseLLMController(ABC):
     @abstractmethod
@@ -31,23 +37,28 @@ class OpenAIController(BaseLLMController):
     
     def get_completion(self, prompt: str, response_format: dict, temperature: float = 0.7) -> str:
         for attempt in range(5):
+            kwargs: Dict[str, Any] = dict(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": "You must respond with a JSON object."},
+                    {"role": "user", "content": prompt}
+                ],
+                response_format=response_format,
+                temperature=temperature,
+                max_tokens=8192,
+            )
+            if should_send_reasoning_none(self.model):
+                kwargs["reasoning_effort"] = "none"
             try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": "You must respond with a JSON object."},
-                        {"role": "user", "content": prompt}
-                    ],
-                    response_format=response_format,
-                    temperature=temperature,
-                    max_tokens=8192,
-                    reasoning_effort="none",
-                )
+                response = self.client.chat.completions.create(**kwargs)
                 return response.choices[0].message.content
             except Exception as e:
                 if is_quota_error(e):
                     raise QuotaExceededError(str(e)) from e
                 status = getattr(e, "status_code", None)
+                if status == 400 and "reasoning_effort" in kwargs and is_unsupported_reasoning_param_error(e):
+                    mark_reasoning_unsupported(self.model)
+                    continue
                 if status == 429 and attempt < 4:
                     time.sleep(min(2 ** (attempt + 2), 60))
                     continue

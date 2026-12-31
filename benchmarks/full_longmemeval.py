@@ -318,20 +318,24 @@ class RecordingRunner(Runner):
     def _stream_object(client, model, stage, system, user, *, temperature=0.0,
                        max_tokens=None, wall_timeout=None):
         from benchmarks.phase5_graph_stream import STREAM_SPEC, BuildCallError, decode_object
+        from common.model_settings import supports_thinking_params
 
         limit_tokens = max_tokens or STREAM_SPEC["max_tokens"]
         limit_wall = wall_timeout or STREAM_SPEC["wall_timeout"]
         started = perf_counter()
         content, finish, usage, visible = [], None, None, 0
         try:
-            with client.chat.completions.create(
+            kwargs = dict(
                 model=model,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 temperature=temperature, top_p=1.0, seed=66,
-                reasoning_effort="none", max_tokens=limit_tokens,
+                max_tokens=limit_tokens,
                 stream=True, stream_options={"include_usage": True},
                 response_format={"type": "json_object"},
-            ) as stream:
+            )
+            if supports_thinking_params(model):
+                kwargs["reasoning_effort"] = "none"
+            with client.chat.completions.create(**kwargs) as stream:
                 for chunk in stream:
                     if perf_counter() - started > limit_wall:
                         raise BuildCallError(f"{stage}: wall timeout, received {visible} characters")

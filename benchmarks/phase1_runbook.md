@@ -6,7 +6,7 @@
 .venv/bin/python -m benchmarks.mini phase1 preflight
 .venv/bin/python -m benchmarks.mini phase1 verify --workers 10
 .tools/bin/tmux -L cuehop-phase1 new-session -d -s mini-v1-191 -n race \
-  'cd /root/ComateProjects/CueHop && bash -o pipefail -c "bash benchmarks/run_phase1.sh 48 32 2>&1 | tee -a result/mini-v1-191/phase1-race.log"'
+  'cd "$(pwd)" && bash -o pipefail -c "bash benchmarks/run_phase1.sh 48 32 2>&1 | tee -a result/mini-v1-191/phase1-race.log"'
 .tools/bin/tmux -L cuehop-phase1 attach -t mini-v1-191
 ```
 

@@ -32,7 +32,9 @@ TOOLKIT = ROOT / "baselines" / "memory_toolkits"
 if str(TOOLKIT) not in sys.path:
     sys.path.insert(0, str(TOOLKIT))
 from cuehop_runtime import (  # noqa: E402
-    QuotaExceededError, abort_reason, clear_abort, is_quota_error, request_abort,
+    QuotaExceededError, abort_reason, clear_abort, is_quota_error,
+    is_unsupported_reasoning_param_error, mark_reasoning_unsupported,
+    request_abort, should_send_reasoning_none,
 )
 CONFIG_DIR = TOOLKIT / "configs" / "cuehop"
 OUT_ROOT = ROOT / "result" / "full-locomo" / "baselines-cat1-4"
@@ -79,6 +81,53 @@ _SHARED_MEM0_ST = None
 _EMBED_LOCK = threading.Lock()
 
 
+def resolve_embedding_path():
+    cfg_path = ROOT / "model_config.yaml"
+    rel = "embedding"
+    if cfg_path.is_file():
+        data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        if isinstance(data.get("embedding"), str) and data["embedding"].strip():
+            rel = data["embedding"].strip()
+    path = Path(rel)
+    return path if path.is_absolute() else (ROOT / path)
+
+
+def resolve_embedding_dim(embedding_path, fallback=768):
+    embedding_path = Path(embedding_path)
+    for rel, key in (("1_Pooling/config.json", "word_embedding_dimension"), ("config.json", "hidden_size")):
+        candidate = embedding_path / rel
+        if candidate.is_file():
+            try:
+                value = json.loads(candidate.read_text(encoding="utf-8")).get(key)
+                if isinstance(value, int) and value > 0:
+                    return value
+            except Exception:
+                pass
+    return fallback
+
+
+def resolve_method_config(method, cfg):
+    """Fill repo-local embedding path, active chat model, and API base URL at runtime."""
+    resolved = dict(cfg)
+    emb_path = resolve_embedding_path()
+    emb_str = str(emb_path)
+    emb_dim = resolve_embedding_dim(emb_path, fallback=resolved.get("retriever_dim")
+                                    or resolved.get("embedding_model_dims") or 768)
+    if method == "LangMem":
+        resolved["retriever_name_or_path"] = f"huggingface:{emb_str}"
+        resolved["retriever_dim"] = emb_dim
+        resolved["llm_model"] = f"openai:{CHAT_MODEL}"
+    elif method == "A-MEM":
+        resolved["retriever_name_or_path"] = emb_str
+        resolved["llm_model"] = CHAT_MODEL
+        resolved["base_url"] = os.environ.get("OPENAI_API_BASE") or os.environ.get("OPENAI_BASE_URL", "")
+    elif method == "Mem0":
+        resolved["retriever_name_or_path"] = emb_str
+        resolved["embedding_model_dims"] = emb_dim
+        resolved["llm_model"] = CHAT_MODEL
+    return resolved
+
+
 def configure_shared_embeddings(method):
     """Load one embedding model in the main thread and reuse it across all layers.
 
@@ -86,7 +135,7 @@ def configure_shared_embeddings(method):
     in transformers' meta-tensor loader and also multiplies RAM by 10x.
     """
     global _SHARED_LANGMEM_EMB, _SHARED_MEM0_ST
-    embedding_path = str(ROOT / "embedding")
+    embedding_path = str(resolve_embedding_path())
     if method == "LangMem":
         from langchain_huggingface import HuggingFaceEmbeddings
         import langgraph.store.memory as langgraph_memory
@@ -143,7 +192,9 @@ def configure_shared_embeddings(method):
 
             def generate_response(self, messages, response_format=None, tools=None,
                                   tool_choice="auto", **kwargs):
-                kwargs.setdefault("reasoning_effort", "none")
+                model_name = getattr(getattr(self, "config", None), "model", None) or CHAT_MODEL
+                if should_send_reasoning_none(model_name):
+                    kwargs.setdefault("reasoning_effort", "none")
                 for attempt in range(5):
                     try:
                         return orig_generate(self, messages, response_format=response_format,
@@ -153,6 +204,11 @@ def configure_shared_embeddings(method):
                             request_abort(exc)
                             raise QuotaExceededError(str(exc)) from exc
                         status = getattr(exc, "status_code", None)
+                        if (status == 400 and "reasoning_effort" in kwargs
+                                and is_unsupported_reasoning_param_error(exc)):
+                            mark_reasoning_unsupported(model_name)
+                            kwargs.pop("reasoning_effort", None)
+                            continue
                         if status == 429 and attempt < 4:
                             time.sleep(min(2 ** (attempt + 2), 60))
                             continue
@@ -198,8 +254,8 @@ def records(path):
 
 def load_config(method):
     spec = METHODS[method]
-    cfg = json.loads((CONFIG_DIR / spec["cfg_file"]).read_text())
-    return spec, cfg
+    raw_cfg = json.loads((CONFIG_DIR / spec["cfg_file"]).read_text())
+    return spec, resolve_method_config(method, raw_cfg)
 
 
 def make_layer(method, cfg, user_id, save_dir):
@@ -207,7 +263,7 @@ def make_layer(method, cfg, user_id, save_dir):
 
     spec = METHODS[method]
     toolkit_type = spec.get("toolkit_type", method)
-    cfg = dict(cfg)
+    cfg = resolve_method_config(method, cfg)
     cfg["user_id"] = user_id
     cfg["save_dir"] = str(save_dir)
     config = CONFIG_MAPPING[toolkit_type](**cfg)
@@ -637,14 +693,14 @@ def main():
     parser.add_argument("--stage", choices=("all", "build", "qa", "judge"), default="all")
     args = parser.parse_args()
 
-    spec = METHODS[args.method]
+    spec, resolved_cfg = load_config(args.method)
     output = Path(args.output_dir) if args.output_dir else OUT_ROOT / spec["slug"]
     output.mkdir(parents=True, exist_ok=True)
     write_json(output / "run.json", dict(
         method=args.method, layer_type=spec["layer"], slug=spec["slug"], chat=CHAT_MODEL,
         judge=yaml.safe_load((ROOT / "model_config.yaml").read_text())["judge"],
         top_k=TOP_K, memory_workers=args.memory_workers, inference_workers=INFERENCE,
-        judge_workers=JUDGE, config=json.loads((CONFIG_DIR / spec["cfg_file"]).read_text()),
+        judge_workers=JUDGE, config=resolved_cfg,
         dataset_sha256=hashlib.sha256(DATASET.read_bytes()).hexdigest(),
         sample_ids=args.sample_ids, max_messages=args.max_messages,
         langmem_batching="session" if args.method == "LangMem" else "message",

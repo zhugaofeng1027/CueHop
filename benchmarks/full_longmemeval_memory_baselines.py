@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from benchmarks.full_locomo_memory_baselines import load_config, resolve_embedding_path
 from benchmarks.full_longmemeval import (
     SPLIT_ROOT, load_pack, run_official_judge, write_json, append, records,
 )
@@ -50,7 +51,7 @@ _LAYER_INIT_LOCK = threading.Lock()
 def preload_a_mem_embedding():
     """Populate Chroma's class-level ST embedding cache in the main thread."""
     from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
-    SentenceTransformerEmbeddingFunction(model_name=str(ROOT / "embedding"))
+    SentenceTransformerEmbeddingFunction(model_name=str(resolve_embedding_path()))
 
 
 def method_dir(method):
@@ -377,7 +378,7 @@ def main(argv=None):
         method=args.method, slug=SLUGS[args.method], stage=args.stage,
         workers=args.workers, samples=len(cases), sample_ids=args.sample_ids,
         chat=yaml_chat(), judge=yaml_judge(), top_k=TOP_K,
-        config=json.loads((CONFIG_DIR / METHODS[args.method]["cfg_file"]).read_text()),
+        config=load_config(args.method)[1],
         started_at=datetime.now().isoformat(timespec="seconds"),
     ))
     print(f"[{args.method}] full LongMemEval-S {args.stage}: cases={len(cases)} workers={args.workers}", flush=True)

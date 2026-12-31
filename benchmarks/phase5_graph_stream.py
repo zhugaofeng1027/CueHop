@@ -6,6 +6,7 @@ from collections import Counter
 from time import monotonic
 
 from benchmarks.mini import Runner, write_json
+from common.model_settings import supports_thinking_params
 
 STREAM_SPEC = dict(reasoning_effort="none", max_tokens=32768, read_timeout=35, wall_timeout=480,
                    stream=True, retries=0, rewrite_checkpoint=True, segmentation="none",
@@ -37,12 +38,15 @@ def decode_object(stage, text):
 def stream_object(client, model, stage, system, user):
     started = monotonic()
     content, finish, usage, visible = [], None, None, 0
-    with client.chat.completions.create(
+    kwargs = dict(
         model=model, messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-        temperature=0.0, top_p=1.0, seed=66, reasoning_effort=STREAM_SPEC["reasoning_effort"],
+        temperature=0.0, top_p=1.0, seed=66,
         max_tokens=STREAM_SPEC["max_tokens"], stream=True, stream_options={"include_usage": True},
         response_format={"type": STREAM_SPEC["response_format"]},
-    ) as stream:
+    )
+    if supports_thinking_params(model):
+        kwargs["reasoning_effort"] = STREAM_SPEC["reasoning_effort"]
+    with client.chat.completions.create(**kwargs) as stream:
         for chunk in stream:
             if monotonic() - started > STREAM_SPEC["wall_timeout"]:
                 raise BuildCallError(f"{stage}: wall timeout, received {visible} characters")

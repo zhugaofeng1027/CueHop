@@ -1,10 +1,10 @@
 {
   "user_id": "dummy",
   "embedder_provider": "sentence-transformers",
-  "retriever_name_or_path": "/root/ComateProjects/CueHop/embedding",
-  "base_url": "https://oneapi-comate.baidu-int.com/v1",
+  "retriever_name_or_path": "embedding",
+  "base_url": "",
   "llm_backend": "openai",
-  "llm_model": "DeepSeek-V4.1-Flash",
+  "llm_model": "",
   "evo_threshold": 100,
   "query_limit": 40
 }

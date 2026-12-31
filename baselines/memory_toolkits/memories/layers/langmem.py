@@ -114,6 +114,17 @@ class LangMemConfig(BaseModel):
             raise AssertionError(f"Provided path ({self.save_dir}) should be a directory, not a file")
         return self 
 
+def _init_langmem_chat_model(model_name: str):
+    try:
+        from cuehop_runtime import should_send_reasoning_none
+        use_reasoning_none = should_send_reasoning_none(model_name)
+    except Exception:
+        use_reasoning_none = False
+    if use_reasoning_none:
+        return init_chat_model(model_name, reasoning_effort="none")
+    return init_chat_model(model_name)
+
+
 class LangMemLayer(BaseMemoryLayer):
 
     layer_type: str = "langmem"
@@ -121,11 +132,11 @@ class LangMemLayer(BaseMemoryLayer):
     def __init__(self, config: LangMemConfig) -> None:
         """Create an interface of LangMem. The implemenation is based on the 
         third-party library `langmem`."""
-        self._llm_model = init_chat_model(config.llm_model, reasoning_effort="none")
+        self._llm_model = _init_langmem_chat_model(config.llm_model)
         self._query_model = (
             None
             if config.query_model is None
-            else init_chat_model(config.query_model, reasoning_effort="none")
+            else _init_langmem_chat_model(config.query_model)
         )
         provider = config.retriever_name_or_path.split(':')[0]
         if provider == "openai":
@@ -262,11 +273,11 @@ class LangMemLayer(BaseMemoryLayer):
                 f"does not match the user id ({user_id}) in the function call."
             )
         config = LangMemConfig(**config_dict)
-        self._llm_model = init_chat_model(config.llm_model, reasoning_effort="none")
+        self._llm_model = _init_langmem_chat_model(config.llm_model)
         self._query_model = (
             None
             if config.query_model is None
-            else init_chat_model(config.query_model, reasoning_effort="none")
+            else _init_langmem_chat_model(config.query_model)
         )
         provider = config.retriever_name_or_path.split(':')[0]
         if provider == "openai":

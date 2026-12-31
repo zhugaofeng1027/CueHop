@@ -1,6 +1,7 @@
 """Shared model selection for inference and evaluation (no CLI side effects)."""
 
 import hashlib
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -9,6 +10,45 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
+_NON_REASONING_OPENAI_MODEL = re.compile(r"^(?:gpt-4o|gpt-4\.1|gpt-4|gpt-3\.5)(?:[-.].*)?$", re.I)
+
+
+def supports_thinking_params(model_id):
+    """Return False for non-reasoning models (e.g. gpt-4o-mini) that reject reasoning_effort/thinking."""
+    if os.getenv("CUEHOP_DISABLE_THINKING_PARAMS", "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    name = (model_id or "").strip()
+    if ":" in name:
+        name = name.split(":", 1)[1]
+    if "/" in name:
+        name = name.rsplit("/", 1)[-1]
+    return not bool(_NON_REASONING_OPENAI_MODEL.match(name))
+
+
+def is_unsupported_thinking_param_error(message):
+    text = str(message or "").lower()
+    if "reasoning_effort" in text or "thinking" in text:
+        return True
+    return any(tok in text for tok in ("unrecognized", "unsupported", "unknown parameter", "extra_forbidden")) and (
+        "reasoning" in text or "extra_body" in text
+    )
+
+
+def strip_thinking_params(req):
+    """Remove reasoning_effort and extra_body.thinking from an OpenAI request dict in place."""
+    removed = False
+    if "reasoning_effort" in req:
+        req.pop("reasoning_effort", None)
+        removed = True
+    extra_body = req.get("extra_body")
+    if isinstance(extra_body, dict) and "thinking" in extra_body:
+        cleaned = {k: v for k, v in extra_body.items() if k != "thinking"}
+        if cleaned:
+            req["extra_body"] = cleaned
+        else:
+            req.pop("extra_body", None)
+        removed = True
+    return removed
 
 
 def _read_mapping(name):
