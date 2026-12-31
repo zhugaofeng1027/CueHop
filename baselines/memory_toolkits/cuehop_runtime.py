@@ -1,0 +1,47 @@
+"""Runtime helpers for memory_toolkits baselines running against the CueHop API.
+
+The provider has both a per-minute RPM limit and a hard request quota that
+resets at a fixed time. RPM limits are retried with backoff; hard quota errors
+must not be swallowed (baselines catch broad exceptions in places), so they are
+turned into QuotaExceededError and latched in a process-wide abort flag that
+workers check between requests.
+"""
+
+from __future__ import annotations
+
+import threading
+
+_ABORT = threading.Event()
+_REASON: list[str] = [""]
+
+
+class QuotaExceededError(RuntimeError):
+    """Raised when the provider's hard request quota is exhausted."""
+
+
+def is_quota_error(exc: BaseException | str) -> bool:
+    msg = str(exc)
+    if "RPM" in msg:
+        return False
+    return "请求上限" in msg or "请求过于频繁，已达到" in msg
+
+
+def is_rate_limit_error(exc: BaseException | str) -> bool:
+    msg = str(exc)
+    status = getattr(exc, "status_code", None)
+    return status == 429 or "Error code: 429" in msg or "RateLimitError" in type(exc).__name__
+
+
+def request_abort(exc: BaseException | str) -> QuotaExceededError:
+    _REASON[0] = str(exc)
+    _ABORT.set()
+    return QuotaExceededError(str(exc))
+
+
+def abort_reason() -> str | None:
+    return _REASON[0] if _ABORT.is_set() else None
+
+
+def clear_abort() -> None:
+    _ABORT.clear()
+    _REASON[0] = ""

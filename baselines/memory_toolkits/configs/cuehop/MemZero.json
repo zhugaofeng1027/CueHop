@@ -1,0 +1,12 @@
+{
+  "user_id": "dummy",
+  "llm_backend": "openai",
+  "llm_model": "DeepSeek-V4.1-Flash",
+  "embedder_provider": "huggingface",
+  "retriever_name_or_path": "/root/ComateProjects/CueHop/embedding",
+  "embedding_model_dims": 768,
+  "use_gpu": "cpu",
+  "vector_store_provider": "qdrant",
+  "qdrant_on_disk": true,
+  "enable_graph": false
+}

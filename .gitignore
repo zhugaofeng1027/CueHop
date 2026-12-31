@@ -15,6 +15,7 @@ __pycache__/
 *.pyc
 *.pkl
 /.venv/
+/.venv-baselines/
 /.tools/
 
 # secrets
